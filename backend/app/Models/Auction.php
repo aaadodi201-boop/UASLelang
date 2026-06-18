@@ -3,30 +3,28 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use App\Models\User;
 
 class Auction extends Model
 {
     protected $fillable = [
-
         'user_id',
-
+        'winner_id',
         'title',
-
         'description',
-
         'starting_price',
-
+        'bid_increment',
         'current_price',
-
+        'start_time',
         'end_time',
-
-        'status'
+        'status',
     ];
 
     protected $casts = [
-
-        'end_time' => 'datetime',
+        'start_time' => 'datetime',
+        'end_time'   => 'datetime',
+        'starting_price' => 'decimal:2',
+        'bid_increment'  => 'decimal:2',
+        'current_price'  => 'decimal:2',
     ];
 
     public function user()
@@ -38,11 +36,17 @@ class Auction extends Model
     {
         return $this->hasMany(Bid::class);
     }
+
     public function winner()
-{
-    return $this->belongsTo(
-        User::class,
-        'winner_id'
-    );
-}
+    {
+        return $this->belongsTo(User::class, 'winner_id');
+    }
+
+    public function hasStarted(): bool
+    {
+        if ($this->start_time === null) {
+            return true;
+        }
+        return $this->start_time->isPast();
+    }
 }

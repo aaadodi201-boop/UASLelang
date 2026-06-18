@@ -14,12 +14,11 @@ class UpdateAuctionRequest extends FormRequest
     public function rules(): array
     {
         return [
-
-            'title' => 'sometimes|string|max:255',
-
-            'description' => 'sometimes|string',
-
-            'end_time' => 'sometimes|date|after:now',
+            'title'         => 'sometimes|string|max:255',
+            'description'   => 'sometimes|string',
+            'bid_increment' => 'sometimes|numeric|min:1',
+            'start_time'    => 'sometimes|nullable|date|after:now',
+            'end_time'      => 'sometimes|date|after:now',
         ];
     }
 }

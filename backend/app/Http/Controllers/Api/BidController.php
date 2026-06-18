@@ -3,99 +3,102 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-
+use App\Http\Requests\StoreBidRequest;
 use App\Models\Auction;
-
 use App\Models\Bid;
-
 use App\Events\BidPlaced;
-
-use Illuminate\Http\Request;
+use App\Events\OutbidNotification;
+use Illuminate\Support\Facades\DB;
 
 class BidController extends Controller
 {
-    public function store(
-        Request $request,
-        Auction $auction
-    )
+    public function store(StoreBidRequest $request, Auction $auction)
     {
-        $request->validate([
-
-            'amount' => 'required|numeric'
-        ]);
-
-        if($auction->status=='closed')
-        {
+        // Rule 3 & 4: Only accept bids when auction is active
+        if ($auction->status !== 'active') {
             return response()->json([
-
-                'message'=>'Lelang ditutup'
-
-            ],422);
+                'message' => 'Lelang tidak sedang aktif.',
+            ], 422);
         }
 
-        if(
-            $request->amount
-            <=
-            $auction->current_price
-        )
-        {
+        // Rule 3: Check time window
+        if (now()->lt($auction->start_time ?? now()->subSecond())) {
             return response()->json([
-
-                'message'=>'Bid harus lebih tinggi'
-
-            ],422);
+                'message' => 'Lelang belum dimulai.',
+            ], 422);
         }
-$lastBid = $auction
-            ->bids()
-            ->latest()
-            ->first();
 
-if(
-   $lastBid &&
-   $lastBid->user_id
-   != auth()->id()
-)
-{
-   broadcast(
+        if (now()->gt($auction->end_time)) {
+            return response()->json([
+                'message' => 'Waktu lelang telah berakhir.',
+            ], 422);
+        }
 
-      new OutbidNotification(
+        // Rule 2: Bidder cannot bid on their own auction
+        if ($auction->user_id === auth()->id()) {
+            return response()->json([
+                'message' => 'Anda tidak dapat menawar pada lelang milik Anda sendiri.',
+            ], 422);
+        }
 
-         $lastBid->user_id,
+        // Use DB transaction with lock to prevent race conditions (Note 9.3.3)
+        $result = DB::transaction(function () use ($request, $auction) {
+            // Lock the auction row
+            $auction = Auction::lockForUpdate()->findOrFail($auction->id);
 
-         $auction->id
+            // Rule 1: Bid must be >= current_price + bid_increment
+            $minBid = (float) $auction->current_price + (float) $auction->bid_increment;
+            if ((float) $request->amount < $minBid) {
+                return [
+                    'error' => true,
+                    'message' => "Penawaran harus minimal " . number_format($minBid, 0, ',', '.'),
+                ];
+            }
 
-      )
+            // Find previous highest bidder to notify (outbid)
+            $previousHighestBid = $auction->bids()
+                ->orderByDesc('amount')
+                ->first();
 
-   );
-}
-        $bid = Bid::create([
+            // Create the new bid
+            $bid = Bid::create([
+                'auction_id' => $auction->id,
+                'user_id'    => auth()->id(),
+                'amount'     => $request->amount,
+            ]);
 
-            'auction_id'=>$auction->id,
+            // Update current price
+            $auction->update(['current_price' => $request->amount]);
 
-            'user_id'=>auth()->id(),
+            $bid->load('user');
 
-            'amount'=>$request->amount
-        ]);
+            return [
+                'error'              => false,
+                'bid'                => $bid,
+                'auction'            => $auction->fresh(),
+                'previousHighestBid' => $previousHighestBid,
+            ];
+        });
 
-        $auction->update([
+        if ($result['error']) {
+            return response()->json(['message' => $result['message']], 422);
+        }
 
-            'current_price'=>$request->amount
-        ]);
+        $bid     = $result['bid'];
+        $auction = $result['auction'];
+        $prev    = $result['previousHighestBid'];
 
-        $bid->load('user');
+        // Notify previously outbid user via private channel
+        if ($prev && $prev->user_id !== auth()->id()) {
+            broadcast(new OutbidNotification($prev->user_id, $auction->id));
+        }
 
-        broadcast(
-            new BidPlaced(
-                $auction,
-                $bid
-            )
-        );
+        // Broadcast new bid to all viewers on public auction channel
+        broadcast(new BidPlaced($auction, $bid));
 
         return response()->json([
-
-            'message'=>'Bid berhasil',
-
-            'data'=>$bid
+            'message' => 'Bid berhasil',
+            'data'    => $bid,
         ]);
     }
 }

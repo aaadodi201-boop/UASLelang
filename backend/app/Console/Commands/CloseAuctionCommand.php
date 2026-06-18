@@ -3,67 +3,48 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
-
 use App\Models\Auction;
-
+use App\Events\AuctionEnded;
 use App\Events\WinnerDeclared;
 
-class CloseAuctionCommand
-extends Command
+class CloseAuctionCommand extends Command
 {
-    protected $signature='auction:close';
+    protected $signature = 'auction:close';
 
-    protected $description=
-    'Close expired auction';
+    protected $description = 'Activate scheduled auctions and close expired auctions';
 
-    public function handle()
+    public function handle(): int
     {
-        $auctions = Auction::where(
+        // Transition scheduled → active when start_time has passed
+        Auction::where('status', 'scheduled')
+            ->where('start_time', '<=', now())
+            ->update(['status' => 'active']);
 
-            'status',
+        // Close active auctions whose end_time has passed
+        $expired = Auction::where('status', 'active')
+            ->where('end_time', '<=', now())
+            ->get();
 
-            'active'
-
-        )
-
-        ->where(
-
-            'end_time',
-
-            '<=',
-
-            now()
-
-        )
-
-        ->get();
-
-        foreach($auctions as $auction)
-        {
-            $winner = $auction
-                ->bids()
-                ->orderByDesc('amount')
-                ->first();
+        foreach ($expired as $auction) {
+            $winner = $auction->bids()->orderByDesc('amount')->first();
 
             $auction->update([
-
-                'status'=>'closed',
-
-                'winner_id'=>
-
-                $winner?->user_id
+                'status'    => 'ended',
+                'winner_id' => $winner?->user_id,
             ]);
 
-            if($winner)
-            {
-                broadcast(
+            $auction->load('winner');
 
-                    new WinnerDeclared(
-                        $auction
-                    )
-                );
+            // Broadcast to ALL viewers on the public auction channel
+            broadcast(new AuctionEnded($auction));
+
+            // Also notify the winner personally via their private channel
+            if ($winner) {
+                broadcast(new WinnerDeclared($auction));
             }
         }
+
+        $this->info('Auction statuses updated.');
 
         return self::SUCCESS;
     }

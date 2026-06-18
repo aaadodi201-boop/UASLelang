@@ -2,52 +2,38 @@
 
 namespace App\Events;
 
+use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PrivateChannel;
-
 use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
-
 use Illuminate\Foundation\Events\Dispatchable;
+use Illuminate\Queue\SerializesModels;
 
-class OutbidNotification
-implements ShouldBroadcast
+class OutbidNotification implements ShouldBroadcast
 {
-    use Dispatchable;
-
-    public $userId;
-
-    public $auctionId;
+    use Dispatchable, InteractsWithSockets, SerializesModels;
 
     public function __construct(
-        $userId,
-        $auctionId
-    )
-    {
-        $this->userId=$userId;
+        public int $userId,
+        public int $auctionId
+    ) {}
 
-        $this->auctionId=$auctionId;
+    public function broadcastOn(): array
+    {
+        return [
+            new PrivateChannel('App.Models.User.' . $this->userId),
+        ];
     }
 
-    public function broadcastOn()
-    {
-        return new PrivateChannel(
-
-            'user.'.$this->userId
-
-        );
-    }
-
-    public function broadcastAs()
+    public function broadcastAs(): string
     {
         return 'outbid.notification';
     }
 
-    public function broadcastWith()
+    public function broadcastWith(): array
     {
         return [
-
-            'auction_id'=>$this->auctionId,
-
-            'message'=>'Bid anda dikalahkan'
+            'auction_id' => $this->auctionId,
+            'message'    => 'Tawaran Anda telah dikalahkan!',
         ];
     }
 }

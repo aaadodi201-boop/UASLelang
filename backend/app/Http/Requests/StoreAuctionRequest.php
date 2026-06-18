@@ -14,14 +14,12 @@ class StoreAuctionRequest extends FormRequest
     public function rules(): array
     {
         return [
-
-            'title' => 'required|string|max:255',
-
-            'description' => 'required|string',
-
+            'title'          => 'required|string|max:255',
+            'description'    => 'required|string',
             'starting_price' => 'required|numeric|min:1',
-
-            'end_time' => 'required|date|after:now',
+            'bid_increment'  => 'required|numeric|min:1',
+            'start_time'     => 'nullable|date|after:now',
+            'end_time'       => 'required|date|after:start_time|after:now',
         ];
     }
 }
