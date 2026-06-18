@@ -22,9 +22,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
 
     Route::get('/my-auctions', [AuctionController::class, 'myAuctions']);
+    Route::get('/my-bids',     [AuctionController::class, 'myBids']);
 
     Route::post('/auctions',                [AuctionController::class, 'store']);
     Route::put('/auctions/{auction}',       [AuctionController::class, 'update']);
+    Route::post('/auctions/{auction}',      [AuctionController::class, 'update']); // supports multipart _method=PUT
     Route::delete('/auctions/{auction}',    [AuctionController::class, 'destroy']);
 
     Route::post('/auctions/{auction}/bid', [BidController::class, 'store']);

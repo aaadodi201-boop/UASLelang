@@ -2,11 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Events\AuctionCreated;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreAuctionRequest;
 use App\Http\Requests\UpdateAuctionRequest;
 use App\Models\Auction;
-use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 
 class AuctionController extends Controller
 {
@@ -29,6 +30,18 @@ class AuctionController extends Controller
         return response()->json($auctions);
     }
 
+    public function myBids()
+    {
+        $userId = auth()->id();
+
+        $auctions = Auction::with(['user', 'bids.user', 'winner'])
+            ->whereHas('bids', fn($q) => $q->where('user_id', $userId))
+            ->latest()
+            ->get();
+
+        return response()->json($auctions);
+    }
+
     public function show(Auction $auction)
     {
         return response()->json(
@@ -38,6 +51,11 @@ class AuctionController extends Controller
 
     public function store(StoreAuctionRequest $request)
     {
+        $imagePath = null;
+        if ($request->hasFile('image')) {
+            $imagePath = $request->file('image')->store('auctions', 'public');
+        }
+
         $startTime = $request->start_time ? now()->parse($request->start_time) : null;
         $status    = ($startTime && $startTime->isFuture()) ? 'scheduled' : 'active';
 
@@ -45,6 +63,7 @@ class AuctionController extends Controller
             'user_id'        => auth()->id(),
             'title'          => $request->title,
             'description'    => $request->description,
+            'image_path'     => $imagePath,
             'starting_price' => $request->starting_price,
             'bid_increment'  => $request->bid_increment,
             'current_price'  => $request->starting_price,
@@ -52,6 +71,8 @@ class AuctionController extends Controller
             'end_time'       => $request->end_time,
             'status'         => $status,
         ]);
+
+        broadcast(new AuctionCreated($auction));
 
         return response()->json([
             'message' => 'Lelang berhasil dibuat',
@@ -65,7 +86,6 @@ class AuctionController extends Controller
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        // Only allow changes before the auction has started (rule 4.2.2)
         if ($auction->hasStarted()) {
             return response()->json([
                 'message' => 'Lelang yang sudah dimulai tidak dapat diubah.',
@@ -73,6 +93,15 @@ class AuctionController extends Controller
         }
 
         $data = $request->validated();
+
+        // Handle image replacement
+        if ($request->hasFile('image')) {
+            if ($auction->image_path) {
+                Storage::disk('public')->delete($auction->image_path);
+            }
+            $data['image_path'] = $request->file('image')->store('auctions', 'public');
+        }
+        unset($data['image']); // remove file key, we stored as image_path
 
         // Recalculate status if start_time changes
         if (isset($data['start_time'])) {
@@ -84,7 +113,7 @@ class AuctionController extends Controller
 
         return response()->json([
             'message' => 'Lelang berhasil diupdate',
-            'data'    => $auction,
+            'data'    => $auction->fresh(),
         ]);
     }
 
@@ -94,11 +123,14 @@ class AuctionController extends Controller
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        // Only allow deletion before the auction has started (rule 4.2.2)
         if ($auction->hasStarted()) {
             return response()->json([
                 'message' => 'Lelang yang sudah dimulai tidak dapat dihapus.',
             ], 422);
+        }
+
+        if ($auction->image_path) {
+            Storage::disk('public')->delete($auction->image_path);
         }
 
         $auction->delete();

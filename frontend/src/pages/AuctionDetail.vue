@@ -28,6 +28,7 @@ interface Auction {
   status: 'scheduled' | 'active' | 'ended'
   created_at: string
   winner_id: number | null
+  image_url?: string | null
   user?: { id: number; name: string }
   bids?: Bid[]
   winner?: { id: number; name: string }
@@ -123,14 +124,12 @@ const setupSockets = () => {
           }
         })
     }
-  } catch { /* WebSocket not available — realtime disabled */ }
+  } catch { /* WebSocket not available */ }
 }
 
 const leaveSockets = () => {
   echo.leave(`auction.${auctionId}`)
-  if (authStore.user) {
-    echo.leave(`App.Models.User.${authStore.user.id}`)
-  }
+  if (authStore.user) echo.leave(`App.Models.User.${authStore.user.id}`)
 }
 
 onMounted(() => {
@@ -146,13 +145,9 @@ onUnmounted(() => {
 const isAuctionExpired = computed(() =>
   !auction.value || new Date(auction.value.end_time).getTime() <= now.value.getTime()
 )
-const isClosed = computed(() =>
-  !auction.value || auction.value.status === 'ended' || isAuctionExpired.value
-)
+const isClosed    = computed(() => !auction.value || auction.value.status === 'ended' || isAuctionExpired.value)
 const isScheduled = computed(() => auction.value?.status === 'scheduled')
-const isOwner = computed(() =>
-  !!(auction.value && authStore.user && auction.value.user_id === authStore.user.id)
-)
+const isOwner     = computed(() => !!(auction.value && authStore.user && auction.value.user_id === authStore.user.id))
 
 const formatCountdown = computed(() => {
   if (!auction.value) return ''
@@ -163,11 +158,11 @@ const formatCountdown = computed(() => {
       const h = Math.floor(diff / 3600000)
       const m = Math.floor((diff % 3600000) / 60000)
       const s = Math.floor((diff % 60000) / 1000)
-      return `Mulai dalam ${h}j ${m}m ${s}d`
+      return `Mulai ${h}j ${m}m ${s}d lagi`
     }
   }
   const diff = new Date(auction.value.end_time).getTime() - now.value.getTime()
-  if (diff <= 0) return 'Menunggu Penutupan...'
+  if (diff <= 0) return 'Menunggu penutupan'
   const d = Math.floor(diff / 86400000)
   const h = Math.floor((diff % 86400000) / 3600000)
   const m = Math.floor((diff % 3600000) / 60000)
@@ -175,6 +170,42 @@ const formatCountdown = computed(() => {
   if (d > 0) return `${d}h ${h}j ${m}m`
   if (h > 0) return `${h}j ${m}m ${s}d`
   return `${m}m ${s}d`
+})
+
+const countdownTime = computed(() => {
+  if (!auction.value) {
+    return { label: 'Memuat...', time: ['00', '00', '00', '00'] }
+  }
+  if (auction.value.status === 'ended') {
+    return { label: 'Lelang Selesai', time: ['00', '00', '00', '00'] }
+  }
+  let diff = 0
+  let isScheduledVal = false
+  if (isScheduled.value && auction.value.start_time) {
+    diff = new Date(auction.value.start_time).getTime() - now.value.getTime()
+    isScheduledVal = true
+  } else {
+    diff = new Date(auction.value.end_time).getTime() - now.value.getTime()
+  }
+  if (diff <= 0) {
+    return { 
+      label: isScheduledVal ? 'Lelang Dimulai' : 'Menunggu Penutupan',
+      time: ['00', '00', '00', '00']
+    }
+  }
+  const d = Math.floor(diff / 86400000)
+  const h = Math.floor((diff % 86400000) / 3600000)
+  const m = Math.floor((diff % 3600000) / 60000)
+  const s = Math.floor((diff % 60000) / 1000)
+  return {
+    label: isScheduledVal ? 'Mulai Dalam' : 'Sisa Waktu',
+    time: [
+      String(d).padStart(2, '0'),
+      String(h).padStart(2, '0'),
+      String(m).padStart(2, '0'),
+      String(s).padStart(2, '0')
+    ]
+  }
 })
 
 const formatPrice = (value: number) =>
@@ -187,9 +218,31 @@ const sortedBids = computed(() =>
   auction.value?.bids ? [...auction.value.bids].sort((a, b) => Number(b.amount) - Number(a.amount)) : []
 )
 
+const showAllBids = ref(false)
+const displayedBids = computed(() => showAllBids.value ? sortedBids.value : sortedBids.value.slice(0, 3))
+
 const minNextBid = computed(() =>
   auction.value ? Number(auction.value.current_price) + Number(auction.value.bid_increment) : 0
 )
+
+const incrementBid = () => {
+  const increment = Number(auction.value?.bid_increment || 0)
+  if (bidAmount.value === null) {
+    bidAmount.value = minNextBid.value
+  } else {
+    bidAmount.value = Number(bidAmount.value) + increment
+  }
+}
+
+const decrementBid = () => {
+  const increment = Number(auction.value?.bid_increment || 0)
+  if (bidAmount.value === null) {
+    bidAmount.value = minNextBid.value
+  } else {
+    const newVal = Number(bidAmount.value) - increment
+    bidAmount.value = newVal < minNextBid.value ? minNextBid.value : newVal
+  }
+}
 
 const handleBidSubmit = async () => {
   if (!authStore.isAuthenticated) {
@@ -210,9 +263,7 @@ const handleBidSubmit = async () => {
     if (auction.value) {
       auction.value.current_price = newBid.amount
       if (!auction.value.bids) auction.value.bids = []
-      if (!auction.value.bids.some(b => b.id === newBid.id)) {
-        auction.value.bids.unshift(newBid)
-      }
+      if (!auction.value.bids.some(b => b.id === newBid.id)) auction.value.bids.unshift(newBid)
       updateSuggestedBid()
     }
   } catch (error: any) {
@@ -229,246 +280,290 @@ const handleBidSubmit = async () => {
 </script>
 
 <template>
-  <!-- Loading -->
-  <div v-if="loading" class="flex justify-center py-24">
-    <div class="flex flex-col items-center gap-3">
-      <div class="h-10 w-10 rounded-full border-4 border-t-transparent animate-spin" style="border-color:#E5E7EB; border-top-color:#0F172A;"></div>
-      <span class="text-sm text-gray-500">Memuat detail lelang...</span>
+  <div>
+
+    <!-- Loading -->
+    <div v-if="loading" class="flex flex-col items-center justify-center py-20 gap-3">
+      <div class="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
+        style="border-color:var(--border-2); border-top-color:var(--dark);"></div>
+      <p class="text-sm" style="color:var(--text-3);">Memuat detail lelang...</p>
     </div>
-  </div>
 
-  <!-- Error state -->
-  <div v-else-if="fetchError" class="flex flex-col items-center justify-center py-24 gap-4">
-    <svg class="h-16 w-16 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-    </svg>
-    <h3 class="text-lg font-semibold text-gray-700">Lelang tidak dapat dimuat</h3>
-    <p class="text-sm text-gray-500">Pastikan server backend berjalan dan coba lagi.</p>
-    <router-link to="/" class="btn-primary text-sm">Kembali ke Dashboard</router-link>
-  </div>
+    <!-- Error -->
+    <div v-else-if="fetchError" class="flex flex-col items-center justify-center py-20 gap-3 text-center">
+      <p class="text-base font-bold" style="color:var(--text);">Lelang tidak dapat dimuat</p>
+      <p class="text-sm" style="color:var(--text-3);">Pastikan server backend berjalan dan coba lagi.</p>
+      <router-link to="/" class="btn-primary text-sm">Kembali ke Beranda</router-link>
+    </div>
 
-  <div v-else-if="auction" class="space-y-8">
-    <!-- Back Link -->
-    <div class="flex items-center gap-2">
-      <router-link to="/" class="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-900 transition-colors">
-        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4">
+    <!-- Content -->
+    <div v-else-if="auction" class="space-y-5">
+
+      <!-- Back -->
+      <router-link to="/" class="inline-flex items-center gap-1.5 text-sm"
+        style="color:var(--text-3);">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" style="width:14px;height:14px;">
           <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
         </svg>
-        Kembali ke Dashboard
+        Kembali ke Beranda
       </router-link>
-    </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
 
-      <!-- Left Column: Info + Bid History -->
-      <div class="lg:col-span-2 space-y-6">
+        <!-- Left: detail + history -->
+        <div class="lg:col-span-2 space-y-4">
 
-        <!-- Foto Barang + Info Card -->
-        <div class="card rounded-2xl overflow-hidden">
-          <!-- Foto Barang (placeholder) -->
-          <div class="h-48 flex items-center justify-center relative" style="background: linear-gradient(135deg, #0F172A 0%, #1E3A5F 100%);">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="0.75" stroke="rgba(255,255,255,0.1)" class="absolute w-40 h-40">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 00-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 00-16.536-1.84M7.5 14.25L5.106 5.272M6 20.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm12.75 0a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" />
-            </svg>
-            <div class="absolute top-4 left-4">
-              <span v-if="isScheduled" class="badge-scheduled">Terjadwal</span>
-              <span v-else-if="auction.status === 'active' && !isAuctionExpired" class="badge-active">
-                <span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
-                Bidding Aktif
-              </span>
-              <span v-else class="badge-ended">Selesai</span>
-            </div>
-            <p class="relative z-10 text-center px-6 text-white font-extrabold text-2xl drop-shadow">{{ auction.title }}</p>
-          </div>
-
-          <!-- Detail Info -->
-          <div class="p-8 space-y-6">
-            <div>
-              <p class="text-sm text-gray-500">
-                Dilelang oleh: <span class="font-semibold text-gray-800">{{ auction.user?.name }}</span>
-                &nbsp;·&nbsp; Diterbitkan: {{ formatDate(auction.created_at) }}
-              </p>
-            </div>
-
-            <div>
-              <h3 class="text-base font-bold text-gray-900 mb-2">Deskripsi Barang</h3>
-              <p class="text-sm text-gray-600 whitespace-pre-line leading-relaxed">{{ auction.description }}</p>
-            </div>
-
-            <div class="grid grid-cols-3 gap-4 pt-4 border-t border-gray-100">
-              <div class="p-4 rounded-xl bg-gray-50 border border-gray-100">
-                <span class="block text-xs text-gray-400 uppercase tracking-wide font-semibold mb-1">Harga Awal</span>
-                <span class="text-sm font-bold text-gray-700">{{ formatPrice(auction.starting_price) }}</span>
+          <!-- Info card -->
+          <div class="card rounded-xl overflow-hidden">
+            <!-- Image -->
+            <div class="relative h-56" style="background:var(--fill);">
+              <img v-if="auction.image_url" :src="auction.image_url" :alt="auction.title"
+                class="w-full h-full object-cover" />
+              <div v-else class="w-full h-full flex items-center justify-center">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" class="w-20 h-20"
+                  style="stroke:var(--border-2);">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 00-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 00-16.536-1.84M7.5 14.25L5.106 5.272M6 20.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm12.75 0a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" />
+                </svg>
               </div>
-              <div class="p-4 rounded-xl bg-gray-50 border border-gray-100">
-                <span class="block text-xs text-gray-400 uppercase tracking-wide font-semibold mb-1">Kelipatan Bid</span>
-                <span class="text-sm font-bold text-gray-700">{{ formatPrice(auction.bid_increment) }}</span>
-              </div>
-              <div class="p-4 rounded-xl bg-gray-50 border border-gray-100">
-                <span class="block text-xs text-gray-400 uppercase tracking-wide font-semibold mb-1">Waktu Selesai</span>
-                <span class="text-xs font-bold text-gray-700">{{ formatDate(auction.end_time) }}</span>
+              <div class="absolute top-3 left-3">
+                <span v-if="isScheduled" class="badge-scheduled">Terjadwal</span>
+                <span v-else-if="auction.status === 'active' && !isAuctionExpired" class="badge-active">Bidding Aktif</span>
+                <span v-else class="badge-ended">Selesai</span>
               </div>
             </div>
-          </div>
-        </div>
 
-        <!-- Riwayat Penawaran -->
-        <div class="card p-8 rounded-2xl">
-          <h3 class="text-base font-bold text-gray-900 mb-6 flex items-center justify-between">
-            <span>Riwayat Penawaran</span>
-            <span class="text-xs font-medium text-gray-400">{{ sortedBids.length }} tawaran</span>
-          </h3>
-
-          <div v-if="sortedBids.length === 0" class="text-center py-10 text-gray-400 text-sm">
-            Belum ada penawaran. Jadilah yang pertama!
-          </div>
-
-          <div v-else class="overflow-hidden rounded-xl border border-gray-100">
-            <div class="max-h-80 overflow-y-auto">
-              <table class="min-w-full">
-                <thead class="bg-gray-50 sticky top-0">
-                  <tr>
-                    <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Penawar</th>
-                    <th class="px-5 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Jumlah</th>
-                    <th class="px-5 py-3 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Waktu</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-gray-50">
-                  <tr
-                    v-for="(bid, index) in sortedBids"
-                    :key="bid.id"
-                    :class="index === 0 ? 'bg-amber-50' : 'bg-white'"
-                  >
-                    <td class="px-5 py-3.5 text-sm flex items-center gap-2">
-                      <div class="h-7 w-7 rounded-full flex items-center justify-center text-xs font-bold text-white"
-                        :class="index === 0 ? 'bg-amber-500' : 'bg-gray-300'">
-                        {{ bid.user.name.charAt(0).toUpperCase() }}
-                      </div>
-                      <span class="font-medium" :class="index === 0 ? 'text-amber-900' : 'text-gray-700'">
-                        {{ bid.user.name }}
-                        <span v-if="index === 0" class="ml-1.5 text-[10px] bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded font-semibold">Tertinggi</span>
-                      </span>
-                    </td>
-                    <td class="px-5 py-3.5 text-sm font-semibold" :class="index === 0 ? 'text-amber-700' : 'text-gray-700'">
-                      {{ formatPrice(bid.amount) }}
-                    </td>
-                    <td class="px-5 py-3.5 text-xs text-gray-400 text-right">{{ formatDate(bid.created_at) }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Right Column: Bidding Console -->
-      <div class="space-y-5">
-        <div class="card p-6 rounded-2xl sticky top-24 space-y-5">
-
-          <!-- Harga Saat Ini -->
-          <div class="text-center p-5 rounded-xl bg-gray-50 border border-gray-100">
-            <span class="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-1">Tawaran Saat Ini</span>
-            <span class="text-3xl font-extrabold" style="color:#F59E0B;">
-              {{ formatPrice(auction.current_price) }}
-            </span>
-          </div>
-
-          <!-- Countdown Timer -->
-          <div class="flex items-center justify-between text-sm">
-            <span class="text-gray-500 flex items-center gap-1.5 font-medium">
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4 text-gray-400">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              Hitung Mundur
-            </span>
-            <span
-              class="font-bold font-mono text-sm px-3 py-1.5 rounded-lg"
-              :class="{
-                'bg-red-50 text-red-600': isClosed,
-                'bg-gray-100 text-gray-600': !isClosed && isScheduled,
-                'bg-green-50 text-green-700': !isClosed && !isScheduled
-              }"
-            >
-              {{ formatCountdown }}
-            </span>
-          </div>
-
-          <!-- Informasi Pemenang (jika selesai) -->
-          <div v-if="isClosed" class="p-4 rounded-xl border" style="background-color:#FFFBEB; border-color:#FDE68A;">
-            <div v-if="auction.winner_id && sortedBids.length > 0">
-              <span class="block text-xs font-bold uppercase tracking-widest text-amber-600 mb-2">Pemenang Lelang</span>
-              <div class="flex items-center gap-3">
-                <div class="h-10 w-10 rounded-full flex items-center justify-center text-white font-bold text-sm" style="background-color:#F59E0B;">
-                  {{ (auction.winner?.name || sortedBids[0]?.user?.name || '?').charAt(0).toUpperCase() }}
-                </div>
-                <div>
-                  <p class="font-bold text-gray-900 text-base">{{ auction.winner?.name || sortedBids[0]?.user?.name }}</p>
-                  <p class="text-xs text-gray-500">{{ formatPrice(auction.current_price) }}</p>
-                </div>
-              </div>
-            </div>
-            <div v-else class="text-sm text-gray-500 text-center">Lelang ditutup tanpa pemenang.</div>
-          </div>
-
-          <!-- Terjadwal -->
-          <div v-else-if="isScheduled" class="p-4 rounded-xl border bg-gray-50 border-gray-200 text-center text-sm text-gray-600">
-            Lelang belum dimulai.<br/>
-            <span class="font-semibold block mt-1">{{ auction.start_time ? formatDate(auction.start_time) : '' }}</span>
-          </div>
-
-          <!-- Form Penawaran -->
-          <div v-else>
-            <div v-if="isOwner" class="p-4 rounded-xl bg-blue-50 border border-blue-100 text-sm text-blue-700 text-center">
-              Anda tidak dapat menawar barang lelang milik Anda sendiri.
-            </div>
-            <div v-else-if="!authStore.isAuthenticated" class="p-4 rounded-xl bg-gray-50 border border-gray-200 text-center text-sm text-gray-600">
-              <router-link to="/login" class="font-semibold hover:underline" style="color:#0F172A;">
-                Login
-              </router-link> untuk mengajukan penawaran.
-            </div>
-            <form v-else @submit.prevent="handleBidSubmit" class="space-y-4">
+            <!-- Detail body -->
+            <div class="p-5 space-y-4">
               <div>
-                <label for="bid-input" class="block text-sm font-semibold text-gray-700 mb-1.5">
-                  Jumlah Penawaran
-                </label>
-                <div class="relative">
-                  <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-gray-400 text-sm font-semibold">Rp</span>
-                  <input
-                    id="bid-input"
-                    type="number"
-                    required
-                    v-model="bidAmount"
-                    :min="minNextBid"
-                    :placeholder="String(minNextBid)"
-                    class="form-input pl-10"
-                  />
-                </div>
-                <p class="text-xs text-gray-400 mt-1">
-                  Minimal: <strong>{{ formatPrice(minNextBid) }}</strong>
-                  (harga + kelipatan {{ formatPrice(auction.bid_increment) }})
+                <h1 class="text-xl font-extrabold mb-1" style="color:var(--text);">{{ auction.title }}</h1>
+                <p class="text-xs" style="color:var(--text-3);">
+                  Dilelang oleh <strong style="color:var(--text-2);">{{ auction.user?.name }}</strong>
+                  &nbsp;&middot;&nbsp; {{ formatDate(auction.created_at) }}
                 </p>
               </div>
 
-              <button
-                type="submit"
-                :disabled="biddingLoading"
-                class="btn-primary w-full flex justify-center text-sm"
-              >
-                <span v-if="biddingLoading" class="flex items-center gap-2">
-                  <svg class="animate-spin h-4 w-4 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  Mengirim...
-                </span>
-                <span v-else>Ajukan Penawaran</span>
-              </button>
-            </form>
+              <div>
+                <p class="text-xs font-bold uppercase tracking-wider mb-1.5" style="color:var(--text-3);">Deskripsi Barang</p>
+                <p class="text-sm leading-relaxed whitespace-pre-line" style="color:var(--text-2);">{{ auction.description }}</p>
+              </div>
+
+              <div class="grid grid-cols-3 gap-2.5 pt-3 border-t" style="border-color:var(--border);">
+                <div class="p-3 rounded-lg" style="background:var(--fill); border:1px solid var(--border);">
+                  <p class="text-[10px] font-bold uppercase tracking-wider mb-1" style="color:var(--text-3);">Harga Awal</p>
+                  <p class="text-sm font-bold" style="color:var(--text-2);">{{ formatPrice(auction.starting_price) }}</p>
+                </div>
+                <div class="p-3 rounded-lg" style="background:var(--fill); border:1px solid var(--border);">
+                  <p class="text-[10px] font-bold uppercase tracking-wider mb-1" style="color:var(--text-3);">Kelipatan Bid</p>
+                  <p class="text-sm font-bold" style="color:var(--text-2);">{{ formatPrice(auction.bid_increment) }}</p>
+                </div>
+                <div class="p-3 rounded-lg" style="background:var(--fill); border:1px solid var(--border);">
+                  <p class="text-[10px] font-bold uppercase tracking-wider mb-1" style="color:var(--text-3);">Waktu Selesai</p>
+                  <p class="text-xs font-bold" style="color:var(--text-2);">{{ formatDate(auction.end_time) }}</p>
+                </div>
+              </div>
+            </div>
           </div>
 
-        </div>
-      </div>
+          <!-- Bid History -->
+          <div class="card rounded-xl p-5">
+            <div class="flex items-center justify-between mb-4">
+              <p class="text-sm font-bold" style="color:var(--text);">Riwayat Penawaran</p>
+              <span class="text-xs px-2 py-0.5 rounded-md font-semibold"
+                style="background:var(--fill); color:var(--text-2);">
+                {{ auction?.bids?.length || 0 }} tawaran
+              </span>
+            </div>
 
+            <div v-if="sortedBids.length === 0" class="text-center py-8 text-sm" style="color:var(--text-3);">
+              Belum ada penawaran. Jadilah yang pertama!
+            </div>
+
+            <div v-else class="rounded-lg overflow-hidden border" style="border-color:var(--border);">
+              <div class="overflow-x-auto">
+                <table class="min-w-full">
+                  <thead style="background:var(--fill);">
+                    <tr>
+                      <th class="px-4 py-2.5 text-left text-xs font-bold uppercase tracking-wider" style="color:var(--text-3);">Penawar</th>
+                      <th class="px-4 py-2.5 text-left text-xs font-bold uppercase tracking-wider" style="color:var(--text-3);">Jumlah</th>
+                      <th class="px-4 py-2.5 text-right text-xs font-bold uppercase tracking-wider" style="color:var(--text-3);">Waktu</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(bid, index) in displayedBids" :key="bid.id"
+                      class="border-t" style="border-color:var(--border);"
+                      :style="index === 0 ? 'background:var(--fill);' : 'background:var(--surface);'">
+                      <td class="px-4 py-3 text-sm">
+                        <div class="flex items-center gap-2">
+                          <div class="h-7 w-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                            :style="index === 0 ? 'background:var(--dark); color:#fff;' : 'background:var(--fill-2); color:var(--text-2);'">
+                            {{ bid.user.name.charAt(0).toUpperCase() }}
+                          </div>
+                          <span class="font-medium" style="color:var(--text);">
+                            {{ bid.user.name }}
+                            <span v-if="index === 0" class="ml-1.5 text-[10px] px-1.5 py-0.5 rounded font-bold"
+                              style="background:var(--dark); color:#fff;">TOP</span>
+                          </span>
+                        </div>
+                      </td>
+                      <td class="px-4 py-3 text-sm font-bold" style="color:var(--text);">
+                        {{ formatPrice(bid.amount) }}
+                      </td>
+                      <td class="px-4 py-3 text-xs text-right" style="color:var(--text-3);">{{ formatDate(bid.created_at) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <!-- Show more / less -->
+              <div v-if="sortedBids.length > 3" class="border-t" style="border-color:var(--border);">
+                <button @click="showAllBids = !showAllBids"
+                  class="w-full py-2.5 text-xs font-semibold transition-colors"
+                  style="color:var(--text-3); background:var(--fill);">
+                  {{ showAllBids ? 'Sembunyikan ↑' : `Lihat Semua ${sortedBids.length} Tawaran ↓` }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Bid Console -->
+        <div>
+          <div class="card rounded-xl p-5 sticky top-20 space-y-4">
+
+            <!-- Current price — key highlight -->
+            <div class="dark-glass rounded-xl p-4 text-center">
+              <p class="text-xs font-bold uppercase tracking-widest mb-1" style="color:rgba(255,255,255,0.5);">Tawaran Saat Ini</p>
+              <p class="text-3xl font-extrabold text-white">{{ formatPrice(auction.current_price) }}</p>
+            </div>
+
+            <!-- Countdown -->
+            <div class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold uppercase tracking-wider" style="color:var(--text-3);">
+                  {{ countdownTime.label }}
+                </span>
+                <span v-if="isClosed || isAuctionExpired" class="text-xs px-2 py-0.5 rounded font-semibold" style="background:var(--fill-2); color:var(--text-3);">
+                  Selesai
+                </span>
+                <span v-else-if="isScheduled" class="text-xs px-2 py-0.5 rounded font-semibold" style="background:var(--fill); color:var(--text-2); border:1px solid var(--border);">
+                  Terjadwal
+                </span>
+              </div>
+
+              <!-- Flat Countdown Grid (No Labels) -->
+              <div class="grid grid-cols-4 gap-2 text-center">
+                <div v-for="(val, index) in countdownTime.time" :key="index"
+                  class="w-full aspect-[3/4] flex items-center justify-center rounded-lg font-bold text-2xl sm:text-3xl select-none"
+                  :style="isClosed || isAuctionExpired
+                    ? 'background:var(--fill-2); color:var(--text-3); border:1px solid var(--border);'
+                    : 'background:var(--dark); color:#fff;'">
+                  {{ val }}
+                </div>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--border);"></div>
+
+            <!-- Winner (closed) -->
+            <div v-if="isClosed">
+              <div v-if="auction.winner_id && sortedBids.length > 0" class="p-3.5 rounded-lg" style="background:var(--fill); border:1px solid var(--border);">
+                <p class="text-xs font-bold uppercase tracking-widest mb-2.5" style="color:var(--text-3);">Pemenang Lelang</p>
+                <div class="flex items-center gap-2.5">
+                  <div class="h-9 w-9 rounded-full flex items-center justify-center font-bold text-white shrink-0"
+                    style="background:var(--dark);">
+                    {{ (auction.winner?.name || sortedBids[0]?.user?.name || '?').charAt(0).toUpperCase() }}
+                  </div>
+                  <div>
+                    <p class="font-bold text-sm" style="color:var(--text);">{{ auction.winner?.name || sortedBids[0]?.user?.name }}</p>
+                    <p class="text-xs" style="color:var(--text-3);">{{ formatPrice(auction.current_price) }}</p>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="text-sm text-center py-3" style="color:var(--text-3);">
+                Lelang ditutup tanpa pemenang.
+              </div>
+            </div>
+
+            <!-- Scheduled -->
+            <div v-else-if="isScheduled" class="p-3.5 rounded-lg text-sm text-center"
+              style="background:var(--fill); border:1px solid var(--border); color:var(--text-2);">
+              Lelang belum dimulai.<br/>
+              <span class="font-semibold block mt-0.5">{{ auction.start_time ? formatDate(auction.start_time) : '' }}</span>
+            </div>
+
+            <!-- Bid form -->
+            <div v-else>
+              <div v-if="isOwner" class="p-3.5 rounded-lg text-sm text-center"
+                style="background:var(--fill); border:1px solid var(--border); color:var(--text-2);">
+                Anda tidak bisa menawar barang milik sendiri.
+              </div>
+              <div v-else-if="!authStore.isAuthenticated" class="p-3.5 rounded-lg text-sm text-center"
+                style="background:var(--fill); border:1px solid var(--border); color:var(--text-2);">
+                <router-link to="/login" class="font-bold" style="color:var(--text);">Login</router-link>
+                untuk mengajukan penawaran.
+              </div>
+              <form v-else @submit.prevent="handleBidSubmit" class="space-y-3">
+                <div>
+                  <div class="flex items-center justify-between mb-1.5">
+                    <label class="block text-xs font-bold uppercase tracking-wider" style="color:var(--text-3);">
+                      Jumlah Penawaran (Rp)
+                    </label>
+                    <span class="text-xs font-semibold" style="color:var(--text-3);">
+                      Minimal: <strong style="color:var(--text); font-weight:700;">{{ formatPrice(minNextBid) }}</strong>
+                    </span>
+                  </div>
+                  <div class="relative">
+                    <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-sm font-semibold pointer-events-none"
+                      style="color:var(--text-3);">Rp</span>
+                    <input id="bid-input" type="number" required v-model="bidAmount"
+                      :min="minNextBid" :placeholder="String(minNextBid)"
+                      class="form-input" style="padding-left: 2.25rem; padding-right: 5.5rem;" />
+                    <div class="absolute inset-y-0 right-0 flex items-center pr-1.5 gap-1">
+                      <!-- Minus button -->
+                      <button type="button" @click="decrementBid"
+                        class="h-7 w-7 rounded bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-700 dark:hover:bg-neutral-600 flex items-center justify-center font-bold text-base text-neutral-800 dark:text-neutral-100 transition-colors">
+                        &minus;
+                      </button>
+                      <!-- Plus button -->
+                      <button type="button" @click="incrementBid"
+                        class="h-7 w-7 rounded bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-700 dark:hover:bg-neutral-600 flex items-center justify-center font-bold text-base text-neutral-800 dark:text-neutral-100 transition-colors">
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <button type="submit" :disabled="biddingLoading" class="btn-primary w-full py-3">
+                  <span v-if="biddingLoading" class="flex items-center gap-2 justify-center">
+                    <svg class="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Mengirim...
+                  </span>
+                  <span v-else>Ajukan Penawaran</span>
+                </button>
+              </form>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
     </div>
+
   </div>
 </template>
+
+<style scoped>
+/* Hide Chrome, Safari, Edge, Opera spin buttons */
+input::-webkit-outer-spin-button,
+input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Hide Firefox spin buttons */
+input[type=number] {
+  -moz-appearance: textfield;
+}
+</style>

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
 
 class Auction extends Model
 {
@@ -11,6 +12,7 @@ class Auction extends Model
         'winner_id',
         'title',
         'description',
+        'image_path',
         'starting_price',
         'bid_increment',
         'current_price',
@@ -19,6 +21,8 @@ class Auction extends Model
         'status',
     ];
 
+    protected $appends = ['image_url'];
+
     protected $casts = [
         'start_time' => 'datetime',
         'end_time'   => 'datetime',
@@ -26,6 +30,12 @@ class Auction extends Model
         'bid_increment'  => 'decimal:2',
         'current_price'  => 'decimal:2',
     ];
+
+    public function getImageUrlAttribute(): ?string
+    {
+        if (!$this->image_path) return null;
+        return Storage::disk('public')->url($this->image_path);
+    }
 
     public function user()
     {

@@ -1,6 +1,7 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import api from '@/api/axios'
+import echo from '@/api/echo'
 import { useToast } from 'vue-toastification'
 
 interface Auction {
@@ -15,6 +16,7 @@ interface Auction {
   end_time: string
   status: 'scheduled' | 'active' | 'ended'
   created_at: string
+  image_url?: string | null
   user?: { id: number; name: string }
 }
 
@@ -22,7 +24,10 @@ const toast = useToast()
 const auctions = ref<Auction[]>([])
 const loading = ref(true)
 const searchQuery = ref('')
-const activeTab = ref<'all' | 'active' | 'ended'>('all')
+const activeTab = ref<'all' | 'active' | 'scheduled' | 'ended'>('all')
+const minPrice = ref<number | ''>('')
+const maxPrice = ref<number | ''>('')
+const sortBy = ref<'newest' | 'price_asc' | 'price_desc' | 'ending_soon'>('newest')
 const now = ref(new Date())
 let countdownInterval: any = null
 
@@ -30,7 +35,7 @@ const fetchAuctions = async () => {
   loading.value = true
   try {
     const response = await api.get('/auctions')
-    auctions.value = response.data
+    auctions.value = Array.isArray(response.data) ? response.data : []
   } catch {
     toast.error('Gagal mengambil data lelang.')
   } finally {
@@ -41,24 +46,30 @@ const fetchAuctions = async () => {
 onMounted(() => {
   fetchAuctions()
   countdownInterval = setInterval(() => { now.value = new Date() }, 1000)
+  try {
+    echo.channel('auctions').listen('.auction.created', () => { fetchAuctions() })
+  } catch { /* WebSocket not available */ }
 })
-onUnmounted(() => { if (countdownInterval) clearInterval(countdownInterval) })
+onUnmounted(() => {
+  if (countdownInterval) clearInterval(countdownInterval)
+  try { echo.leave('auctions') } catch { /* */ }
+})
 
 const isAuctionExpired = (endTimeStr: string) =>
   new Date(endTimeStr).getTime() <= now.value.getTime()
 
 const formatCountdown = (endTimeStr: string, startTimeStr: string | null, status: string) => {
-  if (status === 'ended') return 'Telah Selesai'
+  if (status === 'ended') return 'Selesai'
   if (status === 'scheduled' && startTimeStr) {
     const diff = new Date(startTimeStr).getTime() - now.value.getTime()
     if (diff > 0) {
       const h = Math.floor(diff / 3600000)
       const m = Math.floor((diff % 3600000) / 60000)
-      return `Mulai dalam ${h}j ${m}m`
+      return `Mulai ${h}j ${m}m lagi`
     }
   }
   const diff = new Date(endTimeStr).getTime() - now.value.getTime()
-  if (diff <= 0) return 'Menunggu Penutupan...'
+  if (diff <= 0) return 'Menunggu penutupan'
   const days    = Math.floor(diff / 86400000)
   const hours   = Math.floor((diff % 86400000) / 3600000)
   const minutes = Math.floor((diff % 3600000) / 60000)
@@ -68,164 +79,314 @@ const formatCountdown = (endTimeStr: string, startTimeStr: string | null, status
   return `${minutes}m ${seconds}d`
 }
 
+const getCountdownTime = (endTimeStr: string, startTimeStr: string | null, status: string) => {
+  const expired = isAuctionExpired(endTimeStr)
+  if (status === 'ended' || expired) {
+    return {
+      label: 'Selesai',
+      time: ['00', '00', '00', '00']
+    }
+  }
+  let diff = 0
+  let label = 'Sisa Waktu'
+  if (status === 'scheduled' && startTimeStr) {
+    diff = new Date(startTimeStr).getTime() - now.value.getTime()
+    label = 'Mulai Dalam'
+  } else {
+    diff = new Date(endTimeStr).getTime() - now.value.getTime()
+  }
+  if (diff <= 0) {
+    return {
+      label: 'Selesai',
+      time: ['00', '00', '00', '00']
+    }
+  }
+  const d = Math.floor(diff / 86400000)
+  const h = Math.floor((diff % 86400000) / 3600000)
+  const m = Math.floor((diff % 3600000) / 60000)
+  const s = Math.floor((diff % 60000) / 1000)
+  return {
+    label,
+    time: [
+      String(d).padStart(2, '0'),
+      String(h).padStart(2, '0'),
+      String(m).padStart(2, '0'),
+      String(s).padStart(2, '0')
+    ]
+  }
+}
+
 const formatPrice = (value: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(value)
 
+const scheduledCount = computed(() => auctions.value.filter(a => a.status === 'scheduled' && !isAuctionExpired(a.end_time)).length)
+const activeCount = computed(() => auctions.value.filter(a => a.status === 'active' && !isAuctionExpired(a.end_time)).length)
+const endedCount  = computed(() => auctions.value.filter(a => a.status === 'ended' || isAuctionExpired(a.end_time)).length)
+
 const filteredAuctions = computed(() => {
-  return auctions.value.filter((auction) => {
-    const matchesSearch =
-      auction.title.toLowerCase().includes(searchQuery.value.toLowerCase()) ||
-      auction.description.toLowerCase().includes(searchQuery.value.toLowerCase())
+  // 1. Filter
+  const list = auctions.value.filter(auction => {
+    const q = searchQuery.value.toLowerCase()
+    const matchesSearch = auction.title.toLowerCase().includes(q) || auction.description.toLowerCase().includes(q)
     const expired = isAuctionExpired(auction.end_time)
+    
+    // Price filter (checks current bid price, or starting price if no bids exist)
+    const price = auction.current_price || auction.starting_price
+    const matchesMinPrice = minPrice.value === '' || price >= Number(minPrice.value)
+    const matchesMaxPrice = maxPrice.value === '' || price <= Number(maxPrice.value)
+
     const matchesTab =
       activeTab.value === 'all' ||
       (activeTab.value === 'active' && auction.status === 'active' && !expired) ||
+      (activeTab.value === 'scheduled' && auction.status === 'scheduled' && !expired) ||
       (activeTab.value === 'ended' && (auction.status === 'ended' || expired))
-    return matchesSearch && matchesTab
+
+    return matchesSearch && matchesTab && matchesMinPrice && matchesMaxPrice
+  })
+
+  // 2. Sort
+  return list.sort((a, b) => {
+    if (sortBy.value === 'newest') {
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    }
+    if (sortBy.value === 'price_asc') {
+      return (a.current_price || a.starting_price) - (b.current_price || b.starting_price)
+    }
+    if (sortBy.value === 'price_desc') {
+      return (b.current_price || b.starting_price) - (a.current_price || a.starting_price)
+    }
+    if (sortBy.value === 'ending_soon') {
+      return new Date(a.end_time).getTime() - new Date(b.end_time).getTime()
+    }
+    return 0
   })
 })
 </script>
 
 <template>
   <div>
-    <!-- Hero Banner -->
-    <div class="relative overflow-hidden rounded-3xl bg-slate-900 border border-slate-800 p-8 sm:p-12 mb-12 shadow-2xl">
-      <div class="absolute inset-0 bg-gradient-to-r from-violet-600/10 to-indigo-500/10 z-0"></div>
-      <div class="absolute -top-32 -right-32 w-96 h-96 bg-violet-500/10 rounded-full blur-3xl"></div>
-      <div class="absolute -bottom-32 -left-32 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl"></div>
-      <div class="relative z-10 max-w-2xl">
-        <h1 class="text-3xl sm:text-5xl font-extrabold bg-gradient-to-r from-violet-200 via-indigo-200 to-white bg-clip-text text-transparent leading-tight tracking-wide">
-          Temukan &amp; Tawar Barang Impian Anda
-        </h1>
-        <p class="mt-4 text-slate-400 sm:text-lg">
-          Platform lelang daring real-time. Ajukan penawaran terbaik Anda dan jadilah pemenang dalam hitungan detik.
-        </p>
-        <div class="mt-8 flex flex-wrap gap-4">
-          <router-link to="/create"
-            class="px-6 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 font-medium text-white hover:from-violet-500 hover:to-indigo-500 transition-all shadow-lg shadow-violet-600/30 active:scale-95">
+
+    <!-- ── Bento Hero ──────────────────────── -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
+
+      <!-- Text panel -->
+      <div class="lg:col-span-2 card rounded-xl p-6 flex flex-col justify-between" style="min-height:190px;">
+        <div>
+          <h1 class="text-3xl sm:text-4xl font-extrabold leading-tight" style="color:var(--text);">
+            Temukan &amp; Menangkan<br>Barang Impian Anda
+          </h1>
+          <p class="mt-2.5 text-sm" style="color:var(--text-2); max-width:400px;">
+            Ajukan penawaran terbaik dan jadilah pemenang dalam hitungan detik — realtime.
+          </p>
+        </div>
+        <div class="mt-5 flex flex-wrap gap-2.5">
+          <router-link to="/create" class="btn-primary">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" style="width:14px;height:14px;">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+            </svg>
             Mulai Jual Barang
           </router-link>
-          <a href="#explore"
-            class="px-6 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 font-medium text-slate-200 border border-slate-700 transition-all active:scale-95">
-            Jelajahi Lelang
-          </a>
-        </div>
-      </div>
-    </div>
-
-    <!-- Search & Filter -->
-    <div id="explore" class="mb-8 space-y-4 sm:space-y-0 sm:flex sm:items-center sm:justify-between gap-4">
-      <div class="flex bg-slate-900 border border-slate-800 p-1 rounded-xl w-fit">
-        <button @click="activeTab = 'all'"
-          class="px-4 py-2 rounded-lg text-sm font-medium transition-all"
-          :class="activeTab === 'all' ? 'bg-violet-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'">
-          Semua
-        </button>
-        <button @click="activeTab = 'active'"
-          class="px-4 py-2 rounded-lg text-sm font-medium transition-all"
-          :class="activeTab === 'active' ? 'bg-violet-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'">
-          Aktif
-        </button>
-        <button @click="activeTab = 'ended'"
-          class="px-4 py-2 rounded-lg text-sm font-medium transition-all"
-          :class="activeTab === 'ended' ? 'bg-violet-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'">
-          Selesai
-        </button>
-      </div>
-      <div class="relative max-w-md w-full">
-        <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-          <svg class="h-5 w-5 text-slate-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
-        </div>
-        <input v-model="searchQuery" type="text" placeholder="Cari lelang berdasarkan judul..."
-          class="block w-full pl-10 pr-3 py-2.5 border border-slate-800 rounded-xl bg-slate-900 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-violet-500/50 focus:border-violet-500 transition-all text-sm" />
-      </div>
-    </div>
-
-    <!-- Loading -->
-    <div v-if="loading" class="flex justify-center py-20">
-      <div class="flex flex-col items-center gap-4">
-        <svg class="animate-spin h-10 w-10 text-violet-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-        </svg>
-        <span class="text-slate-400 text-sm">Memuat daftar lelang...</span>
-      </div>
-    </div>
-
-    <template v-else>
-      <div v-if="filteredAuctions.length === 0" class="text-center py-20 border border-slate-800 rounded-3xl bg-slate-900/30">
-        <svg class="mx-auto h-12 w-12 text-slate-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-        </svg>
-        <h3 class="mt-4 text-lg font-medium text-slate-300">Tidak ada lelang ditemukan</h3>
-        <p class="mt-2 text-sm text-slate-500">Coba ganti kata kunci atau buat lelang baru.</p>
-        <div class="mt-6">
-          <router-link to="/create"
-            class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 text-sm font-medium text-white hover:bg-violet-500 transition-all shadow-md active:scale-95">
-            Buat Lelang Baru
-          </router-link>
+          <router-link to="/my-auction" class="btn-outline">Lelang Saya</router-link>
         </div>
       </div>
 
-      <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        <div v-for="auction in filteredAuctions" :key="auction.id"
-          class="group glass-panel rounded-2xl glow-card overflow-hidden flex flex-col justify-between">
-          <div class="relative h-36 bg-gradient-to-tr from-indigo-950 to-violet-900 border-b border-slate-800 flex items-center justify-center overflow-hidden">
-            <div class="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:14px_24px]"></div>
-            <div class="absolute top-4 left-4">
-              <span v-if="auction.status === 'active' && !isAuctionExpired(auction.end_time)"
-                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Aktif
-              </span>
-              <span v-else-if="auction.status === 'scheduled'"
-                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                <span class="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse"></span> Terjadwal
-              </span>
-              <span v-else
-                class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                Selesai
-              </span>
-            </div>
-            <div class="text-center p-4">
-              <h3 class="text-xl font-bold text-white line-clamp-1 group-hover:text-violet-300 transition-colors">{{ auction.title }}</h3>
-              <p class="text-xs text-slate-400 mt-1">Oleh: <span class="text-slate-300 font-medium">{{ auction.user?.name || 'Anonim' }}</span></p>
-            </div>
+      <!-- Stats panel -->
+      <div class="card dark-glass rounded-xl p-5 flex flex-col justify-between">
+        <p class="text-xs font-bold uppercase tracking-widest mb-4" style="color:rgba(255,255,255,0.5);">Statistik Lelang</p>
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between py-3 px-3.5 rounded-lg" style="background:rgba(255,255,255,0.07);">
+            <span class="text-sm font-medium text-white">Total Lelang</span>
+            <span class="text-2xl font-extrabold text-white">{{ auctions.length }}</span>
           </div>
-          <div class="p-6 flex-grow flex flex-col justify-between">
-            <p class="text-slate-400 text-sm line-clamp-2 mb-6">{{ auction.description }}</p>
-            <div class="space-y-4">
-              <div class="grid grid-cols-2 gap-4 py-3 border-y border-slate-800/80">
-                <div>
-                  <span class="block text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Harga Awal</span>
-                  <span class="text-sm font-semibold text-slate-300">{{ formatPrice(auction.starting_price) }}</span>
-                </div>
-                <div class="text-right">
-                  <span class="block text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Tawaran Tertinggi</span>
-                  <span class="text-base font-extrabold text-violet-400">{{ formatPrice(auction.current_price) }}</span>
-                </div>
-              </div>
-              <div class="flex items-center justify-between">
-                <span class="text-xs text-slate-500 flex items-center gap-1">
-                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4 text-violet-500">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+          <div class="flex items-center justify-between py-3 px-3.5 rounded-lg" style="background:rgba(255,255,255,0.07);">
+            <span class="text-sm font-medium text-white">Sedang Aktif</span>
+            <span class="text-2xl font-extrabold text-white">{{ activeCount }}</span>
+          </div>
+          <div class="flex items-center justify-between py-3 px-3.5 rounded-lg" style="background:rgba(255,255,255,0.07);">
+            <span class="text-sm font-medium text-white">Telah Selesai</span>
+            <span class="text-2xl font-extrabold text-white">{{ endedCount }}</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ── Main Content Area: Sidebar Filter + Grid ──────────────── -->
+    <div id="explore" class="flex flex-col md:flex-row gap-6 items-start">
+
+      <!-- Left Sidebar: Filter Memanjang -->
+      <div class="w-full md:w-64 shrink-0 space-y-5 card rounded-xl p-4 sticky top-20">
+        <!-- Search Bar -->
+        <div class="space-y-1.5">
+          <div class="relative w-full">
+            <svg class="absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" style="color:var(--text-3); width:14px; height:14px;"
+              xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+            <input v-model="searchQuery" type="text" placeholder="Masukkan kata kunci..."
+              class="form-input text-sm" style="padding-left: 2rem;" />
+          </div>
+        </div>
+
+        <!-- Status Filter Tabs -->
+        <div class="space-y-2">
+          <div class="flex flex-col gap-1.5">
+            <button v-for="tab in [
+                { key:'all', label:'Semua Lelang' },
+                { key:'active', label:'Sedang Aktif' },
+                { key:'scheduled', label:'Terjadwal' },
+                { key:'ended', label:'Telah Selesai' }
+              ]"
+              :key="tab.key"
+              @click="activeTab = tab.key as any"
+              class="w-full text-left px-3 py-2 rounded-lg text-sm font-semibold transition-all flex items-center justify-between cursor-pointer"
+              :style="activeTab === tab.key
+                ? 'background:var(--dark); color:#fff;'
+                : 'color:var(--text-2); background:rgba(0,0,0,0.02);'">
+              <span>{{ tab.label }}</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded font-bold" 
+                :style="activeTab === tab.key ? 'background:rgba(255,255,255,0.25); color:#fff;' : 'background:var(--fill-2); color:var(--text-3);'">
+                {{ tab.key === 'all' ? auctions.length : tab.key === 'active' ? activeCount : tab.key === 'scheduled' ? scheduledCount : endedCount }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Sort Filter as Tabs -->
+        <div class="space-y-2 pt-3 border-t" style="border-color:var(--border);">
+          <div class="flex flex-col gap-1.5">
+            <button v-for="sort in [
+                { key:'newest', label:'Terbaru' },
+                { key:'price_asc', label:'Harga Terendah' },
+                { key:'price_desc', label:'Harga Tertinggi' },
+                { key:'ending_soon', label:'Segera Berakhir' }
+              ]"
+              :key="sort.key"
+              @click="sortBy = sort.key as any"
+              class="w-full text-left px-3 py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer"
+              :style="sortBy === sort.key
+                ? 'background:var(--dark); color:#fff;'
+                : 'color:var(--text-2); background:rgba(0,0,0,0.02);'">
+              {{ sort.label }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Price Range Filter (no label) -->
+        <div class="pt-3 border-t" style="border-color:var(--border);">
+          <div class="grid grid-cols-2 gap-2">
+            <input v-model="minPrice" type="number" placeholder="Min" class="form-input text-xs px-2.5 py-1.5" />
+            <input v-model="maxPrice" type="number" placeholder="Max" class="form-input text-xs px-2.5 py-1.5" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Content Area (Grid & Loading/Empty states) -->
+      <div class="flex-1 w-full">
+        <!-- Loading -->
+        <div v-if="loading" class="flex flex-col items-center justify-center py-16 gap-3 card rounded-xl w-full">
+          <div class="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin"
+            style="border-color:var(--border-2); border-top-color:var(--dark);"></div>
+          <p class="text-sm" style="color:var(--text-3);">Memuat daftar lelang...</p>
+        </div>
+
+        <template v-else>
+          <!-- Empty state -->
+          <div v-if="filteredAuctions.length === 0"
+            class="flex flex-col items-center justify-center py-16 rounded-xl card text-center px-6">
+            <div class="w-12 h-12 rounded-xl flex items-center justify-center mb-3" style="background:var(--fill);">
+              <svg class="w-6 h-6" style="color:var(--text-3);" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+              </svg>
+            </div>
+            <p class="text-sm font-semibold mb-1" style="color:var(--text);">Tidak ada lelang ditemukan</p>
+            <p class="text-xs mb-4" style="color:var(--text-3);">Coba ganti kata kunci atau buat lelang baru.</p>
+            <router-link to="/create" class="btn-primary text-sm">Buat Lelang Baru</router-link>
+          </div>
+
+          <!-- Auction Grid -->
+          <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <router-link
+              v-for="auction in filteredAuctions"
+              :key="auction.id"
+              :to="`/auction/${auction.id}`"
+              class="card card-lift rounded-xl overflow-hidden flex flex-col no-underline text-left cursor-pointer"
+              style="color: inherit;">
+
+              <!-- Image -->
+              <div class="relative shrink-0 bg-(--fill)" style="height:160px;">
+                <img v-if="auction.image_url" :src="auction.image_url" :alt="auction.title"
+                  class="w-full h-full object-cover" />
+                <div v-else class="w-full h-full flex items-center justify-center">
+                  <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1" class="w-12 h-12"
+                    style="stroke:var(--border-2);">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 3h1.386c.51 0 .955.343 1.087.835l.383 1.437M7.5 14.25a3 3 0 00-3 3h15.75m-12.75-3h11.218c1.121-2.3 2.1-4.684 2.924-7.138a60.114 60.114 0 00-16.536-1.84M7.5 14.25L5.106 5.272M6 20.25a.75.75 0 11-1.5 0 .75.75 0 011.5 0zm12.75 0a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" />
                   </svg>
-                  Waktu Tersisa:
-                </span>
-                <span class="text-xs font-bold font-mono px-2 py-1 rounded bg-slate-900 border border-slate-800"
-                  :class="isAuctionExpired(auction.end_time) || auction.status === 'ended' ? 'text-rose-400' : 'text-indigo-300'">
-                  {{ formatCountdown(auction.end_time, auction.start_time, auction.status) }}
-                </span>
+                </div>
+
+                <!-- Badge -->
+                <div class="absolute top-2.5 left-2.5">
+                  <span v-if="auction.status === 'active' && !isAuctionExpired(auction.end_time)" class="badge-active">
+                    Aktif
+                  </span>
+                  <span v-else-if="auction.status === 'scheduled'" class="badge-scheduled">Terjadwal</span>
+                  <span v-else class="badge-ended">Selesai</span>
+                </div>
               </div>
-              <router-link :to="`/auction/${auction.id}`"
-                class="block w-full text-center py-2.5 rounded-xl bg-slate-800 hover:bg-violet-600 text-slate-200 hover:text-white font-medium text-sm border border-slate-700 hover:border-transparent transition-all active:scale-95">
-                Detail &amp; Tawar
-              </router-link>
-            </div>
+
+              <!-- Body -->
+              <div class="p-4 flex flex-col grow">
+                <h3 class="text-sm font-bold leading-snug line-clamp-1 mb-0.5" style="color:var(--text);">
+                  {{ auction.title }}
+                </h3>
+                <p class="text-xs mb-1" style="color:var(--text-3);">oleh {{ auction.user?.name || 'Anonim' }}</p>
+                <p class="text-sm line-clamp-2 grow mb-4" style="color:var(--text-2);">{{ auction.description }}</p>
+
+                <div class="space-y-2.5">
+                  <!-- Prices -->
+                  <div class="grid grid-cols-2 gap-2">
+                    <div class="p-2.5 rounded-lg" style="background:var(--fill); border:1px solid var(--border);">
+                      <p class="text-[10px] font-bold uppercase tracking-wider mb-0.5" style="color:var(--text-3);">Harga Awal</p>
+                      <p class="text-sm font-bold" style="color:var(--text-2);">{{ formatPrice(auction.starting_price) }}</p>
+                    </div>
+                    <div class="p-2.5 rounded-lg" style="background:var(--dark);">
+                      <p class="text-[9px] font-bold uppercase tracking-wide whitespace-nowrap mb-0.5" style="color:rgba(255,255,255,0.55);">Tawaran Tertinggi</p>
+                      <p class="text-sm font-extrabold text-white">{{ formatPrice(auction.current_price) }}</p>
+                    </div>
+                  </div>
+
+                  <!-- Countdown -->
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-medium" style="color:var(--text-3);">
+                      {{ getCountdownTime(auction.end_time, auction.start_time, auction.status).label }}
+                    </span>
+                    <div class="flex gap-1 select-none">
+                      <div v-for="(val, index) in getCountdownTime(auction.end_time, auction.start_time, auction.status).time" :key="index"
+                        class="w-6 h-6 flex items-center justify-center rounded font-bold text-[11px]"
+                        :style="auction.status === 'ended' || isAuctionExpired(auction.end_time)
+                          ? 'background:var(--fill-2); color:var(--text-3); border:1px solid var(--border);'
+                          : 'background:var(--dark); color:#fff;'">
+                        {{ val }}
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- CTA -->
+                  <div
+                    class="block w-full text-center py-2 rounded-lg text-sm font-semibold transition-colors"
+                    :style="auction.status === 'active' && !isAuctionExpired(auction.end_time)
+                      ? 'background:var(--dark); color:#fff;'
+                      : 'background:var(--fill); color:var(--text-2); border:1px solid var(--border);'">
+                    {{ auction.status === 'active' && !isAuctionExpired(auction.end_time) ? 'Ikut Lelang' : 'Lihat Detail' }}
+                  </div>
+                </div>
+              </div>
+            </router-link>
           </div>
-        </div>
+        </template>
       </div>
-    </template>
+
+    </div>
+
   </div>
 </template>

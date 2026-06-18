@@ -16,8 +16,9 @@ class UpdateAuctionRequest extends FormRequest
         return [
             'title'         => 'sometimes|string|max:255',
             'description'   => 'sometimes|string',
+            'image'         => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
             'bid_increment' => 'sometimes|numeric|min:1',
-            'start_time'    => 'sometimes|nullable|date|after:now',
+            'start_time'    => 'sometimes|nullable|date',
             'end_time'      => 'sometimes|date|after:now',
         ];
     }

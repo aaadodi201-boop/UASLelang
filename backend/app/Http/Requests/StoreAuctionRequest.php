@@ -16,10 +16,11 @@ class StoreAuctionRequest extends FormRequest
         return [
             'title'          => 'required|string|max:255',
             'description'    => 'required|string',
+            'image'          => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
             'starting_price' => 'required|numeric|min:1',
             'bid_increment'  => 'required|numeric|min:1',
-            'start_time'     => 'nullable|date|after:now',
-            'end_time'       => 'required|date|after:start_time|after:now',
+            'start_time'     => 'nullable|date',
+            'end_time'       => 'required|date|after:now',
         ];
     }
 }
