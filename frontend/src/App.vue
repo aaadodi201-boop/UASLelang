@@ -28,37 +28,38 @@ const handleLogout = async () => {
 </script>
 
 <template>
-  <div class="min-h-screen flex flex-col" style="background-color:#F8FAFC; color:#111827; font-family:'Inter',sans-serif;">
-
-    <!-- Navbar -->
-    <header class="sticky top-0 z-50 shadow-sm" style="background-color:#0F172A;">
+  <div class="min-h-screen bg-slate-950 text-slate-100 flex flex-col antialiased">
+    <!-- Navbar Header -->
+    <header class="sticky top-0 z-50 bg-slate-900/80 backdrop-blur-md border-b border-slate-800">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div class="flex items-center justify-between h-16">
-
           <!-- Logo & Brand -->
           <div class="flex items-center gap-8">
-            <router-link to="/" class="flex items-center gap-2.5">
-              <div class="h-9 w-9 rounded-lg flex items-center justify-center" style="background-color:#F59E0B;">
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="#0F172A" class="w-5 h-5">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1.5M6.31 5.69l1.06 1.06M5.69 12H4.5m1.81 4.31-1.06 1.06M12 20.25V22m5.69-2.44-1.06-1.06M20.25 12H19.5m-1.19-6.31-1.06 1.06M15.75 12a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0z" />
+            <router-link to="/" class="flex items-center gap-2 group">
+              <div class="h-10 w-10 rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-violet-500/30 group-hover:scale-105 transition-transform">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-6 h-6 text-white">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.25 9.75L16.5 12l-2.25 2.25m-4.5 0L7.5 12l2.25-2.25M6 20.25h12A2.25 2.25 0 0020.25 18V6A2.25 2.25 0 0018 3.75H6A2.25 2.25 0 003.75 6v12A2.25 2.25 0 006 20.25z" />
                 </svg>
               </div>
-              <span class="text-xl font-bold text-white tracking-wide">LelangKita</span>
+              <span class="text-xl font-bold bg-gradient-to-r from-violet-400 to-indigo-300 bg-clip-text text-transparent tracking-wide">
+                Ngelelang
+              </span>
             </router-link>
 
+            <!-- Navigation Links -->
             <nav class="hidden md:flex items-center gap-1">
               <router-link
                 to="/"
-                class="px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-                :class="route.path === '/' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white hover:bg-white/10'"
+                class="px-4 py-2 rounded-lg text-sm font-medium transition-all"
+                :class="route.path === '/' ? 'bg-slate-800 text-violet-400' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'"
               >
-                Home
+                Dashboard
               </router-link>
               <router-link
                 v-if="authStore.isAuthenticated"
                 to="/my-auction"
-                class="px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-                :class="route.path === '/my-auction' ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white hover:bg-white/10'"
+                class="px-4 py-2 rounded-lg text-sm font-medium transition-all"
+                :class="route.path === '/my-auction' ? 'bg-slate-800 text-violet-400' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'"
               >
                 Lelang Saya
               </router-link>
@@ -66,27 +67,26 @@ const handleLogout = async () => {
           </div>
 
           <!-- Auth Actions -->
-          <div class="flex items-center gap-3">
+          <div class="flex items-center gap-4">
             <template v-if="authStore.isAuthenticated">
               <router-link
                 to="/create"
-                class="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold text-gray-900 transition-all active:scale-95"
-                style="background-color:#F59E0B;"
+                class="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-indigo-600 text-sm font-medium text-white hover:from-violet-500 hover:to-indigo-500 transition-all shadow-md shadow-violet-600/20 active:scale-95"
               >
-                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-4 h-4">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>
                 Buat Lelang
               </router-link>
 
-              <div class="flex items-center gap-3 pl-3 border-l border-white/20">
+              <div class="flex items-center gap-3 pl-4 border-l border-slate-800">
                 <div class="hidden sm:flex flex-col text-right">
-                  <span class="text-sm font-semibold text-white">{{ authStore.user?.name }}</span>
-                  <span class="text-xs text-white/50">{{ authStore.user?.email }}</span>
+                  <span class="text-sm font-medium text-slate-200">{{ authStore.user?.name }}</span>
+                  <span class="text-xs text-slate-500">{{ authStore.user?.email }}</span>
                 </div>
                 <button
                   @click="handleLogout"
-                  class="p-2 rounded-lg text-white/60 hover:text-red-400 hover:bg-white/10 transition-all"
+                  class="p-2 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-all active:scale-95"
                   title="Logout"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
@@ -95,29 +95,28 @@ const handleLogout = async () => {
                 </button>
               </div>
             </template>
-
             <template v-else>
-              <router-link
-                to="/login"
-                class="px-4 py-2 rounded-lg text-sm font-medium text-white/70 hover:text-white transition-colors"
-              >
-                Masuk
-              </router-link>
-              <router-link
-                to="/register"
-                class="px-4 py-2 rounded-lg text-sm font-semibold text-gray-900 transition-all active:scale-95"
-                style="background-color:#F59E0B;"
-              >
-                Daftar
-              </router-link>
+              <div class="flex items-center gap-2">
+                <router-link
+                  to="/login"
+                  class="px-4 py-2 text-sm font-medium text-slate-300 hover:text-white rounded-lg transition-all"
+                >
+                  Masuk
+                </router-link>
+                <router-link
+                  to="/register"
+                  class="px-4 py-2 text-sm font-medium text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 transition-all active:scale-95"
+                >
+                  Daftar
+                </router-link>
+              </div>
             </template>
           </div>
-
         </div>
       </div>
     </header>
 
-    <!-- Main Content -->
+    <!-- Main Content Area -->
     <main class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
       <router-view v-slot="{ Component }">
         <transition name="fade" mode="out-in">
@@ -127,11 +126,10 @@ const handleLogout = async () => {
     </main>
 
     <!-- Footer -->
-    <footer class="border-t py-6 text-center text-sm" style="background-color:#0F172A; color:rgba(255,255,255,0.4); border-color:#1E293B;">
+    <footer class="bg-slate-900 border-t border-slate-800 py-6 text-center text-xs text-slate-500">
       <div class="max-w-7xl mx-auto px-4">
-        <p>&copy; 2026 <strong class="text-white/70">LelangKita</strong> — Tempat Lelang Online yang Aman dan Transparan</p>
+        <p>&copy; 2026 Ngelelang. Dibuat dengan &hearts; untuk UAS Pemrograman Berbasis Web.</p>
       </div>
     </footer>
-
   </div>
 </template>
