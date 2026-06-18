@@ -8,9 +8,9 @@ Platform lelang daring berbasis **Laravel 12 + Vue 3** dengan komunikasi realtim
 
 | NIM | Nama |
 |-----|------|
-| _(isi NIM)_ | _(isi Nama)_ |
-| _(isi NIM)_ | _(isi Nama)_ |
-| _(isi NIM)_ | _(isi Nama)_ |
+| _(2401010010)_ | _(I MADE DODI JULIANA PUTRA)_ |
+| _(2401010017)_ | _(RIFQI MAULANA ALI)_ |
+| _(2401010032)_ | _(DHYOTA NAYAKA)_ |
 
 ---
 
