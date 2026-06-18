@@ -1,4 +1,4 @@
-# Ngelelang — Platform Lelang Daring Realtime
+# lelang.kita — Platform Lelang Daring Realtime
 
 Platform lelang daring berbasis **Laravel 12 + Vue 3** dengan komunikasi realtime menggunakan **Laravel Reverb (WebSocket)**. Dibangun sebagai proyek UAS Pemrograman Berbasis Web — Universitas Primakara 2024/2025.
 
